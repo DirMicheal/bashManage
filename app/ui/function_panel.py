@@ -91,6 +91,7 @@ class FunctionDialog(QDialog):
             body=self.body_edit.toPlainText().strip('\n'),
             comment=self.comment_edit.text().strip(),
             enabled=True,
+            scope='terminal',
         )
 
 
@@ -99,15 +100,22 @@ class FunctionPanel(QWidget):
         super().__init__(parent)
         self.service = service
         self.mgr = service.func_mgr
+        self._dirty = False
         self._build_ui()
-        self._refresh()
+        self._reload_from_disk()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
 
+        title_bar = QHBoxLayout()
         title = QLabel('自定义函数管理')
-        title.setStyleSheet('font-size: 16px; font-weight: bold; margin-bottom: 10px;')
-        layout.addWidget(title)
+        title.setStyleSheet('font-size: 16px; font-weight: bold;')
+        self.status_label = QLabel('● 已同步')
+        self.status_label.setStyleSheet('color: #27ae60; font-size: 12px;')
+        title_bar.addWidget(title)
+        title_bar.addWidget(self.status_label)
+        title_bar.addStretch()
+        layout.addLayout(title_bar)
 
         splitter = QSplitter(Qt.Horizontal)
 
@@ -119,12 +127,19 @@ class FunctionPanel(QWidget):
         self.add_btn = QPushButton('新增')
         self.edit_btn = QPushButton('编辑')
         self.delete_btn = QPushButton('删除')
+        self.save_btn = QPushButton('保存到文件')
+        self.save_btn.setStyleSheet('background-color: #3498db; color: white; border: none;')
+        self.reload_btn = QPushButton('从文件加载')
         self.add_btn.clicked.connect(self._on_add)
         self.edit_btn.clicked.connect(self._on_edit)
         self.delete_btn.clicked.connect(self._on_delete)
+        self.save_btn.clicked.connect(self._on_save)
+        self.reload_btn.clicked.connect(self._on_reload)
         toolbar.addWidget(self.add_btn)
         toolbar.addWidget(self.edit_btn)
         toolbar.addWidget(self.delete_btn)
+        toolbar.addWidget(self.save_btn)
+        toolbar.addWidget(self.reload_btn)
         left_layout.addLayout(toolbar)
 
         self.func_list = QListWidget()
@@ -167,8 +182,41 @@ class FunctionPanel(QWidget):
         splitter.setSizes([250, 450])
         layout.addWidget(splitter, 1)
 
-    def _refresh(self):
+    def _set_dirty(self, dirty: bool):
+        self._dirty = dirty
+        if dirty:
+            self.status_label.setText('● 有未保存修改')
+            self.status_label.setStyleSheet('color: #e67e22; font-size: 12px;')
+        else:
+            self.status_label.setText('● 已同步')
+            self.status_label.setStyleSheet('color: #27ae60; font-size: 12px;')
+
+    def _reload_from_disk(self):
         self.mgr.load_all_scopes()
+        self._refresh_ui()
+        self._set_dirty(False)
+
+    def _on_reload(self):
+        if self._dirty:
+            reply = QMessageBox.question(
+                self, '确认',
+                '存在未保存的修改，从文件加载会丢弃所有未保存的修改，确定继续吗？',
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No
+            )
+            if reply != QMessageBox.Yes:
+                return
+        self._reload_from_disk()
+
+    def _on_save(self):
+        try:
+            self.mgr.save_all_scopes()
+            self._set_dirty(False)
+            QMessageBox.information(self, '成功', '函数已保存到配置文件。\n\n提示: 需在终端执行 source ~/.bashrc 或重新打开终端才能生效。')
+        except Exception as e:
+            QMessageBox.critical(self, '失败', f'保存失败: {str(e)}')
+
+    def _refresh_ui(self):
         self.func_list.clear()
         for f in self.mgr.functions:
             item = QListWidgetItem(f.name)
@@ -197,7 +245,8 @@ class FunctionPanel(QWidget):
             if not self.mgr.add_function(func):
                 QMessageBox.warning(self, '错误', f'已存在函数 {func.name}')
                 return
-            self._refresh()
+            self._set_dirty(True)
+            self._refresh_ui()
 
     def _on_edit(self):
         row = self.func_list.currentRow()
@@ -208,8 +257,10 @@ class FunctionPanel(QWidget):
         dlg = FunctionDialog(self, old_func)
         if dlg.exec() == QDialog.Accepted:
             new_func = dlg.get_function()
+            new_func.scope = getattr(old_func, 'scope', 'terminal')
             self.mgr.update_function(old_func.name, new_func)
-            self._refresh()
+            self._set_dirty(True)
+            self._refresh_ui()
 
     def _on_delete(self):
         row = self.func_list.currentRow()
@@ -219,7 +270,8 @@ class FunctionPanel(QWidget):
         func = self.mgr.functions[row]
         if QMessageBox.question(self, '确认', f'确定删除函数 {func.name}?') == QMessageBox.Yes:
             self.mgr.delete_function(func.name)
-            self._refresh()
+            self._set_dirty(True)
+            self._refresh_ui()
             self.detail_label.setText('请选择左侧函数查看详情')
 
     def _on_test(self):

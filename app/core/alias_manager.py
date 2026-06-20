@@ -10,6 +10,7 @@ class AliasEntry:
     interactive_only: bool = True
     comment: str = ''
     enabled: bool = True
+    scope: str = 'terminal'
 
 
 ALIAS_SECTION_HEADER = '# === Aliases ==='
@@ -64,6 +65,62 @@ class AliasManager:
             last_comment = ''
         return aliases
 
+    def parse_from_full_content(self, content: str) -> List[AliasEntry]:
+        aliases = []
+        if not content:
+            return aliases
+        last_comment = ''
+        in_if_interactive = False
+        for line in content.split('\n'):
+            stripped = line.strip()
+            if stripped.startswith('# ==='):
+                continue
+            if '[[ $- == *i* ]]' in stripped or '[ -z "$PS1" ]' in stripped:
+                if stripped.startswith('if'):
+                    in_if_interactive = True
+                continue
+            if in_if_interactive and stripped == 'fi':
+                in_if_interactive = False
+                continue
+            if stripped.startswith('#') and not stripped.startswith('#!'):
+                comment_text = stripped.lstrip('#').strip()
+                if comment_text and not comment_text.startswith('==='):
+                    last_comment = comment_text
+                continue
+            if not stripped.startswith('alias '):
+                if stripped:
+                    last_comment = ''
+                continue
+            if 'bashManage' in stripped:
+                continue
+            match = ALIAS_PATTERN.match(stripped)
+            if match:
+                name = match.group(1)
+                command = match.group(2)
+                interactive_only = in_if_interactive
+                aliases.append(AliasEntry(
+                    name=name,
+                    command=command,
+                    interactive_only=interactive_only,
+                    comment=last_comment,
+                    enabled=True
+                ))
+            last_comment = ''
+        return aliases
+
+    def import_from_system(self, scope: str = 'terminal') -> int:
+        files = self.config_manager.get_target_files(scope)
+        count = 0
+        for f in files:
+            content = self.config_manager.read_file(f)
+            entries = self.parse_from_full_content(content)
+            for entry in entries:
+                entry.scope = scope
+                if not any(a.name == entry.name for a in self.aliases):
+                    self.aliases.append(entry)
+                    count += 1
+        return count
+
     def load(self, scope: str = 'terminal'):
         files = self.config_manager.get_target_files(scope)
         self.aliases = []
@@ -111,6 +168,8 @@ class AliasManager:
             lines.append('alias sudo="sudo "')
         lines.append('')
         for a in self.aliases:
+            if a.scope != scope:
+                continue
             if not a.enabled:
                 continue
             if a.comment:
@@ -137,6 +196,10 @@ class AliasManager:
             else:
                 new_section = section
             self.config_manager.replace_managed_section(f, new_section)
+
+    def save_all_scopes(self):
+        for scope in ['terminal', 'ssh', 'root']:
+            self.save(scope)
 
     def _remove_alias_section(self, content: str) -> str:
         if not content:

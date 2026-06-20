@@ -68,6 +68,64 @@ class EnvManager:
             last_comment = ''
         return variables
 
+    def parse_from_full_content(self, content: str) -> List[EnvVariable]:
+        variables = []
+        if not content:
+            return variables
+        last_comment = ''
+        skip_until_endif = False
+        for line in content.split('\n'):
+            stripped = line.strip()
+            if 'bashManage' in stripped:
+                continue
+            if stripped.startswith('if ') or stripped.startswith('case '):
+                skip_until_endif = True
+                continue
+            if skip_until_endif and (stripped == 'fi' or stripped == 'esac'):
+                skip_until_endif = False
+                continue
+            if skip_until_endif:
+                continue
+            if stripped.startswith('#') and not stripped.startswith('#!'):
+                comment_text = stripped.lstrip('#').strip()
+                if comment_text and not comment_text.startswith('==='):
+                    last_comment = comment_text
+                continue
+            if not stripped or stripped.startswith('PATH=') or stripped.startswith('export PATH='):
+                if stripped:
+                    last_comment = ''
+                continue
+            match = ENV_PATTERN.match(stripped)
+            if match:
+                name = match.group(1)
+                value = match.group(2)
+                is_export = stripped.startswith('export')
+                if name in ('PATH', 'PS1', 'HOME', 'USER', 'HOSTNAME', 'SHELL', 'LANG', 'LC_ALL'):
+                    last_comment = ''
+                    continue
+                variables.append(EnvVariable(
+                    name=name,
+                    value=value,
+                    export=is_export,
+                    comment=last_comment,
+                    is_custom=True
+                ))
+            last_comment = ''
+        return variables
+
+    def import_from_system(self, scope: str = 'terminal') -> int:
+        files = self.config_manager.get_target_files(scope)
+        count = 0
+        for f in files:
+            content = self.config_manager.read_file(f)
+            entries = self.parse_from_full_content(content)
+            for entry in entries:
+                entry.scope = scope
+                if not any(v.name == entry.name and v.scope == scope for v in self.variables):
+                    self.variables.append(entry)
+                    count += 1
+        return count
+
     def load(self, scope: str = 'terminal'):
         files = self.config_manager.get_target_files(scope)
         self.variables = []
@@ -121,6 +179,10 @@ class EnvManager:
             else:
                 new_section = section
             self.config_manager.replace_managed_section(f, new_section)
+
+    def save_all_scopes(self):
+        for scope in ['terminal', 'ssh', 'root']:
+            self.save(scope)
 
     def _remove_env_section(self, content: str) -> str:
         if not content:

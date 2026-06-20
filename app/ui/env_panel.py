@@ -20,14 +20,9 @@ class EnvDialog(QDialog):
         self.export_cb = QCheckBox('导出 (export)')
         self.export_cb.setChecked(True)
         self.scope_cb = QComboBox()
-        self.scope_cb.addItems([
-            ('terminal', '桌面终端'),
-            ('ssh', 'SSH登录'),
-            ('root', '全局root'),
-        ])
-        self.scope_cb.setItemData(0, 'terminal')
-        self.scope_cb.setItemData(1, 'ssh')
-        self.scope_cb.setItemData(2, 'root')
+        self.scope_cb.addItem('桌面终端', 'terminal')
+        self.scope_cb.addItem('SSH登录', 'ssh')
+        self.scope_cb.addItem('全局root', 'root')
         self.comment_edit = QLineEdit()
 
         layout.addRow('变量名:', self.name_edit)
@@ -76,30 +71,45 @@ class EnvPanel(QWidget):
         super().__init__(parent)
         self.service = service
         self.mgr = service.env_mgr
+        self._dirty = False
         self._build_ui()
-        self._refresh()
+        self._reload_from_disk()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
 
+        title_bar = QHBoxLayout()
         title = QLabel('环境变量管理')
-        title.setStyleSheet('font-size: 16px; font-weight: bold; margin-bottom: 10px;')
-        layout.addWidget(title)
+        title.setStyleSheet('font-size: 16px; font-weight: bold;')
+        self.status_label = QLabel('● 已同步')
+        self.status_label.setStyleSheet('color: #27ae60; font-size: 12px;')
+        title_bar.addWidget(title)
+        title_bar.addWidget(self.status_label)
+        title_bar.addStretch()
+        layout.addLayout(title_bar)
 
         toolbar = QHBoxLayout()
         self.add_btn = QPushButton('新增')
         self.edit_btn = QPushButton('编辑')
         self.delete_btn = QPushButton('删除')
-        self.refresh_btn = QPushButton('刷新')
+        self.import_btn = QPushButton('导入系统已有')
+        self.import_btn.setStyleSheet('background-color: #27ae60; color: white; border: none;')
+        self.save_btn = QPushButton('保存到文件')
+        self.save_btn.setStyleSheet('background-color: #3498db; color: white; border: none;')
+        self.reload_btn = QPushButton('从文件加载')
         self.add_btn.clicked.connect(self._on_add)
         self.edit_btn.clicked.connect(self._on_edit)
         self.delete_btn.clicked.connect(self._on_delete)
-        self.refresh_btn.clicked.connect(self._refresh)
+        self.import_btn.clicked.connect(self._on_import)
+        self.save_btn.clicked.connect(self._on_save)
+        self.reload_btn.clicked.connect(self._on_reload)
         toolbar.addWidget(self.add_btn)
         toolbar.addWidget(self.edit_btn)
         toolbar.addWidget(self.delete_btn)
+        toolbar.addWidget(self.import_btn)
         toolbar.addStretch()
-        toolbar.addWidget(self.refresh_btn)
+        toolbar.addWidget(self.save_btn)
+        toolbar.addWidget(self.reload_btn)
         layout.addLayout(toolbar)
 
         self.table = QTableWidget()
@@ -115,8 +125,65 @@ class EnvPanel(QWidget):
         hint.setStyleSheet('color: #666; margin-top: 8px;')
         layout.addWidget(hint)
 
-    def _refresh(self):
+    def _set_dirty(self, dirty: bool):
+        self._dirty = dirty
+        if dirty:
+            self.status_label.setText('● 有未保存修改')
+            self.status_label.setStyleSheet('color: #e67e22; font-size: 12px;')
+        else:
+            self.status_label.setText('● 已同步')
+            self.status_label.setStyleSheet('color: #27ae60; font-size: 12px;')
+
+    def _reload_from_disk(self):
         self.mgr.load_all_scopes()
+        self._refresh_ui()
+        self._set_dirty(False)
+
+    def _on_reload(self):
+        if self._dirty:
+            reply = QMessageBox.question(
+                self, '确认',
+                '存在未保存的修改，从文件加载会丢弃所有未保存的修改，确定继续吗？',
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No
+            )
+            if reply != QMessageBox.Yes:
+                return
+        self._reload_from_disk()
+
+    def _on_save(self):
+        try:
+            self.mgr.save_all_scopes()
+            self._set_dirty(False)
+            QMessageBox.information(self, '成功', '环境变量已保存到配置文件。\n\n提示: 需在终端执行 source ~/.bashrc 或重新打开终端才能生效。')
+        except Exception as e:
+            QMessageBox.critical(self, '失败', f'保存失败: {str(e)}')
+
+    def _on_import(self):
+        reply = QMessageBox.question(
+            self, '导入系统已有环境变量',
+            '将扫描系统配置文件，导入已存在的自定义环境变量。\n'
+            'PATH、LANG、PS1 等系统内置变量将被跳过。\n'
+            '已有的重复变量将被跳过。是否继续？',
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes
+        )
+        if reply != QMessageBox.Yes:
+            return
+        count = 0
+        for scope in ['terminal', 'ssh', 'root']:
+            try:
+                count += self.mgr.import_from_system(scope)
+            except Exception as e:
+                QMessageBox.warning(self, '警告', f'导入 {scope} 时出错: {str(e)}')
+        self._set_dirty(True)
+        self._refresh_ui()
+        if count > 0:
+            QMessageBox.information(self, '导入完成', f'成功导入 {count} 个系统环境变量。\n\n注意: 请点击"保存到文件"将导入的变量写入 bashManage 管理区。')
+        else:
+            QMessageBox.information(self, '导入完成', '没有发现新的可导入环境变量。')
+
+    def _refresh_ui(self):
         self.table.setRowCount(len(self.mgr.variables))
         scope_cn = {'terminal': '桌面终端', 'ssh': 'SSH登录', 'root': '全局root'}
         for row, var in enumerate(self.mgr.variables):
@@ -138,7 +205,8 @@ class EnvPanel(QWidget):
                 QMessageBox.warning(self, '错误', f'该作用域下已存在变量 {var.name}')
                 return
             self.mgr.add_variable(var)
-            self._refresh()
+            self._set_dirty(True)
+            self._refresh_ui()
 
     def _on_edit(self):
         row = self.table.currentRow()
@@ -150,7 +218,8 @@ class EnvPanel(QWidget):
         if dlg.exec() == QDialog.Accepted:
             new_var = dlg.get_variable()
             self.mgr.update_variable(old_var.name, new_var)
-            self._refresh()
+            self._set_dirty(True)
+            self._refresh_ui()
 
     def _on_delete(self):
         row = self.table.currentRow()
@@ -160,4 +229,5 @@ class EnvPanel(QWidget):
         var = self.mgr.variables[row]
         if QMessageBox.question(self, '确认', f'确定删除变量 {var.name}?') == QMessageBox.Yes:
             self.mgr.delete_variable(var.name, var.scope)
-            self._refresh()
+            self._set_dirty(True)
+            self._refresh_ui()

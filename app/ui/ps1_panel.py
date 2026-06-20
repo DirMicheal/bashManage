@@ -17,7 +17,7 @@ class PS1Panel(QWidget):
         self.service = service
         self.mgr = service.ps1_mgr
         self._build_ui()
-        self._refresh()
+        self._reload_from_disk()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
@@ -33,6 +33,9 @@ class PS1Panel(QWidget):
             btn.clicked.connect(lambda checked, k=tpl_key: self._apply_template(k))
             tpl_layout.addWidget(btn)
         tpl_layout.addStretch()
+        self.reload_btn = QPushButton('从文件刷新')
+        self.reload_btn.clicked.connect(self._on_reload)
+        tpl_layout.addWidget(self.reload_btn)
         layout.addWidget(template_group)
 
         splitter = QSplitter(Qt.Horizontal)
@@ -153,8 +156,14 @@ class PS1Panel(QWidget):
         else:
             combo.setItemData(combo.count() - 1, hex_color, Qt.DecorationRole)
 
-    def _refresh(self):
+    def _reload_from_disk(self):
         self.mgr.load()
+        self._refresh_ui()
+
+    def _on_reload(self):
+        self._reload_from_disk()
+
+    def _refresh_ui(self):
         self._rebuild_seg_list()
         self._update_preview()
 

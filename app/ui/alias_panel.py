@@ -64,15 +64,22 @@ class AliasPanel(QWidget):
         super().__init__(parent)
         self.service = service
         self.mgr = service.alias_mgr
+        self._dirty = False
         self._build_ui()
-        self._refresh()
+        self._reload_from_disk()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
 
+        title_bar = QHBoxLayout()
         title = QLabel('Alias 别名管理')
-        title.setStyleSheet('font-size: 16px; font-weight: bold; margin-bottom: 10px;')
-        layout.addWidget(title)
+        title.setStyleSheet('font-size: 16px; font-weight: bold;')
+        self.status_label = QLabel('● 已同步')
+        self.status_label.setStyleSheet('color: #27ae60; font-size: 12px;')
+        title_bar.addWidget(title)
+        title_bar.addWidget(self.status_label)
+        title_bar.addStretch()
+        layout.addLayout(title_bar)
 
         top_layout = QHBoxLayout()
         self.sudo_cb = QCheckBox('启用 sudo 兼容 (sudo 可识别别名)')
@@ -86,18 +93,26 @@ class AliasPanel(QWidget):
         self.edit_btn = QPushButton('编辑')
         self.delete_btn = QPushButton('删除')
         self.batch_btn = QPushButton('批量删除')
-        self.refresh_btn = QPushButton('刷新')
+        self.import_btn = QPushButton('导入系统已有')
+        self.import_btn.setStyleSheet('background-color: #27ae60; color: white; border: none;')
+        self.save_btn = QPushButton('保存到文件')
+        self.save_btn.setStyleSheet('background-color: #3498db; color: white; border: none;')
+        self.reload_btn = QPushButton('从文件加载')
         self.add_btn.clicked.connect(self._on_add)
         self.edit_btn.clicked.connect(self._on_edit)
         self.delete_btn.clicked.connect(self._on_delete)
         self.batch_btn.clicked.connect(self._on_batch_delete)
-        self.refresh_btn.clicked.connect(self._refresh)
+        self.import_btn.clicked.connect(self._on_import)
+        self.save_btn.clicked.connect(self._on_save)
+        self.reload_btn.clicked.connect(self._on_reload)
         toolbar.addWidget(self.add_btn)
         toolbar.addWidget(self.edit_btn)
         toolbar.addWidget(self.delete_btn)
         toolbar.addWidget(self.batch_btn)
+        toolbar.addWidget(self.import_btn)
         toolbar.addStretch()
-        toolbar.addWidget(self.refresh_btn)
+        toolbar.addWidget(self.save_btn)
+        toolbar.addWidget(self.reload_btn)
         layout.addLayout(toolbar)
 
         self.table = QTableWidget()
@@ -109,8 +124,64 @@ class AliasPanel(QWidget):
         self.table.itemDoubleClicked.connect(lambda _: self._on_edit())
         layout.addWidget(self.table)
 
-    def _refresh(self):
+    def _set_dirty(self, dirty: bool):
+        self._dirty = dirty
+        if dirty:
+            self.status_label.setText('● 有未保存修改')
+            self.status_label.setStyleSheet('color: #e67e22; font-size: 12px;')
+        else:
+            self.status_label.setText('● 已同步')
+            self.status_label.setStyleSheet('color: #27ae60; font-size: 12px;')
+
+    def _reload_from_disk(self):
         self.mgr.load_all_scopes()
+        self._refresh_ui()
+        self._set_dirty(False)
+
+    def _on_reload(self):
+        if self._dirty:
+            reply = QMessageBox.question(
+                self, '确认',
+                '存在未保存的修改，从文件加载会丢弃所有未保存的修改，确定继续吗？',
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No
+            )
+            if reply != QMessageBox.Yes:
+                return
+        self._reload_from_disk()
+
+    def _on_save(self):
+        try:
+            self.mgr.save_all_scopes()
+            self._set_dirty(False)
+            QMessageBox.information(self, '成功', '别名配置已保存到配置文件。\n\n提示: 需在终端执行 source ~/.bashrc 或重新打开终端才能生效。')
+        except Exception as e:
+            QMessageBox.critical(self, '失败', f'保存失败: {str(e)}')
+
+    def _on_import(self):
+        reply = QMessageBox.question(
+            self, '导入系统已有别名',
+            '将扫描系统配置文件（.bashrc 等），导入已存在的别名定义。\n'
+            '已有的重复别名将被跳过。是否继续？',
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes
+        )
+        if reply != QMessageBox.Yes:
+            return
+        count = 0
+        for scope in ['terminal', 'ssh', 'root']:
+            try:
+                count += self.mgr.import_from_system(scope)
+            except Exception as e:
+                QMessageBox.warning(self, '警告', f'导入 {scope} 时出错: {str(e)}')
+        self._set_dirty(True)
+        self._refresh_ui()
+        if count > 0:
+            QMessageBox.information(self, '导入完成', f'成功导入 {count} 个系统已有别名。\n\n注意: 请点击"保存到文件"将导入的别名写入 bashManage 管理区。')
+        else:
+            QMessageBox.information(self, '导入完成', '没有发现新的可导入别名。')
+
+    def _refresh_ui(self):
         self.sudo_cb.blockSignals(True)
         self.sudo_cb.setChecked(self.mgr.sudo_compatible)
         self.sudo_cb.blockSignals(False)
@@ -125,15 +196,18 @@ class AliasPanel(QWidget):
 
     def _on_sudo_toggle(self, state):
         self.mgr.set_sudo_compatible(state == Qt.Checked)
+        self._set_dirty(True)
 
     def _on_add(self):
         dlg = AliasDialog(self)
         if dlg.exec() == QDialog.Accepted:
             alias = dlg.get_alias()
+            alias.scope = 'terminal'
             if not self.mgr.add_alias(alias):
                 QMessageBox.warning(self, '错误', f'已存在别名 {alias.name}')
                 return
-            self._refresh()
+            self._set_dirty(True)
+            self._refresh_ui()
 
     def _on_edit(self):
         row = self.table.currentRow()
@@ -144,8 +218,10 @@ class AliasPanel(QWidget):
         dlg = AliasDialog(self, old_alias)
         if dlg.exec() == QDialog.Accepted:
             new_alias = dlg.get_alias()
+            new_alias.scope = getattr(old_alias, 'scope', 'terminal')
             self.mgr.update_alias(old_alias.name, new_alias)
-            self._refresh()
+            self._set_dirty(True)
+            self._refresh_ui()
 
     def _on_delete(self):
         row = self.table.currentRow()
@@ -155,7 +231,8 @@ class AliasPanel(QWidget):
         alias = self.mgr.aliases[row]
         if QMessageBox.question(self, '确认', f'确定删除别名 {alias.name}?') == QMessageBox.Yes:
             self.mgr.delete_alias(alias.name)
-            self._refresh()
+            self._set_dirty(True)
+            self._refresh_ui()
 
     def _on_batch_delete(self):
         if not self.mgr.aliases:
@@ -186,5 +263,6 @@ class AliasPanel(QWidget):
                     to_delete.append(item.data(Qt.UserRole))
             if to_delete:
                 self.mgr.delete_batch(to_delete)
-                self._refresh()
+                self._set_dirty(True)
+                self._refresh_ui()
                 QMessageBox.information(self, '完成', f'已删除 {len(to_delete)} 个别名')

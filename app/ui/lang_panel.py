@@ -11,7 +11,7 @@ class LangPanel(QWidget):
         self.service = service
         self.mgr = service.lang_mgr
         self._build_ui()
-        self._refresh()
+        self._reload_from_disk()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
@@ -47,8 +47,11 @@ class LangPanel(QWidget):
         self.quick_btn.clicked.connect(self._on_quick_set)
         self.reset_btn = QPushButton('恢复默认')
         self.reset_btn.clicked.connect(self._on_reset)
+        self.reload_btn = QPushButton('从文件刷新')
+        self.reload_btn.clicked.connect(self._on_reload)
         btn_layout.addWidget(self.quick_btn)
         btn_layout.addStretch()
+        btn_layout.addWidget(self.reload_btn)
         btn_layout.addWidget(self.reset_btn)
         layout.addLayout(btn_layout)
 
@@ -61,8 +64,14 @@ class LangPanel(QWidget):
 
         layout.addStretch()
 
-    def _refresh(self):
+    def _reload_from_disk(self):
         self.mgr.load()
+        self._refresh_ui()
+
+    def _on_reload(self):
+        self._reload_from_disk()
+
+    def _refresh_ui(self):
         self.enabled_cb.blockSignals(True)
         self.enabled_cb.setChecked(self.mgr.config.enabled)
         self.enabled_cb.blockSignals(False)

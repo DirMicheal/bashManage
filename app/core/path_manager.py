@@ -1,4 +1,5 @@
 import re
+import os
 from dataclasses import dataclass, field
 from typing import List, Optional
 
@@ -8,6 +9,7 @@ class PathEntry:
     path: str
     position: str = 'append'
     enabled: bool = True
+    scope: str = 'terminal'
 
 
 PATH_SECTION_HEADER = '# === PATH Configuration ==='
@@ -119,8 +121,8 @@ class PathManager:
             self.entries[index], self.entries[index + 1] = self.entries[index + 1], self.entries[index]
 
     def generate_section(self, scope: str = 'terminal') -> str:
-        prepend = [e for e in self.entries if e.position == 'prepend' and e.enabled]
-        append = [e for e in self.entries if e.position == 'append' and e.enabled]
+        prepend = [e for e in self.entries if e.scope == scope and e.position == 'prepend' and e.enabled]
+        append = [e for e in self.entries if e.scope == scope and e.position == 'append' and e.enabled]
         lines = [PATH_SECTION_HEADER]
         if prepend or append:
             parts = []
@@ -146,6 +148,10 @@ class PathManager:
                 new_section = section
             self.config_manager.replace_managed_section(f, new_section)
 
+    def save_all_scopes(self):
+        for scope in ['terminal', 'ssh', 'root']:
+            self.save(scope)
+
     def _remove_path_section(self, content: str) -> str:
         if not content:
             return ''
@@ -163,6 +169,3 @@ class PathManager:
             if not skip:
                 result.append(line)
         return '\n'.join(result).strip()
-
-
-import os

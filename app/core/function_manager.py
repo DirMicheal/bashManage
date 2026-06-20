@@ -12,6 +12,7 @@ class FunctionDef:
     body: str
     comment: str = ''
     enabled: bool = True
+    scope: str = 'terminal'
 
 
 FUNCTION_SECTION_HEADER = '# === Custom Functions ==='
@@ -185,15 +186,43 @@ class FunctionManager:
             errors.append(SyntaxError(line=len(lines), message='反引号未闭合', severity='error'))
         return errors
 
+    def _find_bash(self) -> Optional[str]:
+        import shutil
+        bash = shutil.which('bash')
+        if bash:
+            return bash
+        sh = shutil.which('sh')
+        if sh:
+            return sh
+        candidates = [
+            '/usr/bin/bash',
+            '/bin/bash',
+            '/usr/bin/sh',
+            '/bin/sh',
+            'C:/Program Files/Git/bin/bash.exe',
+            'C:/Program Files (x86)/Git/bin/bash.exe',
+        ]
+        for c in candidates:
+            if os.path.exists(c):
+                return c
+        return None
+
     def test_function(self, func: FunctionDef, args: str = '') -> Tuple[int, str, str]:
-        script_content = f'#!/bin/bash\n\n{func.name}() {{\n{func.body}\n}}\n\n{func.name} {args}\n'
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.sh', delete=False, encoding='utf-8') as f:
-            f.write(script_content)
-            tmp_path = f.name
+        bash_path = self._find_bash()
+        if not bash_path:
+            return -1, '', '未找到 bash 解释器，请确保系统已安装 bash（如 Git Bash、WSL 等）'
+        script_content = f'#!/usr/bin/env bash\n\n{func.name}() {{\n{func.body}\n}}\n\n{func.name} {args}\n'
+        tmp_path = None
         try:
-            os.chmod(tmp_path, 0o755)
+            fd, tmp_path = tempfile.mkstemp(suffix='.sh', text=True)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(script_content)
+            try:
+                os.chmod(tmp_path, 0o755)
+            except (OSError, PermissionError):
+                pass
             result = subprocess.run(
-                ['bash', tmp_path],
+                [bash_path, tmp_path],
                 capture_output=True,
                 text=True,
                 timeout=10
@@ -201,15 +230,22 @@ class FunctionManager:
             return result.returncode, result.stdout, result.stderr
         except subprocess.TimeoutExpired:
             return -1, '', '执行超时 (10秒)'
+        except FileNotFoundError as e:
+            return -1, '', f'找不到 bash 可执行文件: {str(e)}'
         except Exception as e:
-            return -1, '', str(e)
+            return -1, '', f'执行失败: {str(e)}'
         finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except (OSError, PermissionError):
+                    pass
 
     def generate_section(self, scope: str = 'terminal') -> str:
         lines = [FUNCTION_SECTION_HEADER]
         for f in self.functions:
+            if f.scope != scope:
+                continue
             if not f.enabled:
                 continue
             if f.comment:
@@ -234,6 +270,10 @@ class FunctionManager:
             else:
                 new_section = section
             self.config_manager.replace_managed_section(f, new_section)
+
+    def save_all_scopes(self):
+        for scope in ['terminal', 'ssh', 'root']:
+            self.save(scope)
 
     def _remove_function_section(self, content: str) -> str:
         if not content:

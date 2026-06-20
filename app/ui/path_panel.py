@@ -11,15 +11,22 @@ class PathPanel(QWidget):
         super().__init__(parent)
         self.service = service
         self.mgr = service.path_mgr
+        self._dirty = False
         self._build_ui()
-        self._refresh()
+        self._reload_from_disk()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
 
+        title_bar = QHBoxLayout()
         title = QLabel('PATH 环境变量管理')
-        title.setStyleSheet('font-size: 16px; font-weight: bold; margin-bottom: 10px;')
-        layout.addWidget(title)
+        title.setStyleSheet('font-size: 16px; font-weight: bold;')
+        self.status_label = QLabel('● 已同步')
+        self.status_label.setStyleSheet('color: #27ae60; font-size: 12px;')
+        title_bar.addWidget(title)
+        title_bar.addWidget(self.status_label)
+        title_bar.addStretch()
+        layout.addLayout(title_bar)
 
         desc = QLabel('自动去重，杜绝重复叠加。可选择路径添加到 PATH 的前面或后面。')
         desc.setStyleSheet('color: #666; margin-bottom: 10px;')
@@ -46,16 +53,20 @@ class PathPanel(QWidget):
         self.up_btn = QPushButton('上移')
         self.down_btn = QPushButton('下移')
         self.delete_btn = QPushButton('删除')
-        self.refresh_btn = QPushButton('刷新')
+        self.save_btn = QPushButton('保存到文件')
+        self.save_btn.setStyleSheet('background-color: #3498db; color: white; border: none;')
+        self.reload_btn = QPushButton('从文件加载')
         self.up_btn.clicked.connect(self._on_up)
         self.down_btn.clicked.connect(self._on_down)
         self.delete_btn.clicked.connect(self._on_delete)
-        self.refresh_btn.clicked.connect(self._refresh)
+        self.save_btn.clicked.connect(self._on_save)
+        self.reload_btn.clicked.connect(self._on_reload)
         toolbar.addWidget(self.up_btn)
         toolbar.addWidget(self.down_btn)
         toolbar.addWidget(self.delete_btn)
         toolbar.addStretch()
-        toolbar.addWidget(self.refresh_btn)
+        toolbar.addWidget(self.save_btn)
+        toolbar.addWidget(self.reload_btn)
         layout.addLayout(toolbar)
 
         self.table = QTableWidget()
@@ -75,8 +86,41 @@ class PathPanel(QWidget):
         self.preview.setStyleSheet('background: #f5f5f5; padding: 6px;')
         layout.addWidget(self.preview)
 
-    def _refresh(self):
+    def _set_dirty(self, dirty: bool):
+        self._dirty = dirty
+        if dirty:
+            self.status_label.setText('● 有未保存修改')
+            self.status_label.setStyleSheet('color: #e67e22; font-size: 12px;')
+        else:
+            self.status_label.setText('● 已同步')
+            self.status_label.setStyleSheet('color: #27ae60; font-size: 12px;')
+
+    def _reload_from_disk(self):
         self.mgr.load_all_scopes()
+        self._refresh_ui()
+        self._set_dirty(False)
+
+    def _on_reload(self):
+        if self._dirty:
+            reply = QMessageBox.question(
+                self, '确认',
+                '存在未保存的修改，从文件加载会丢弃所有未保存的修改，确定继续吗？',
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No
+            )
+            if reply != QMessageBox.Yes:
+                return
+        self._reload_from_disk()
+
+    def _on_save(self):
+        try:
+            self.mgr.save_all_scopes()
+            self._set_dirty(False)
+            QMessageBox.information(self, '成功', 'PATH 配置已保存到配置文件。\n\n提示: 需在终端执行 source ~/.bashrc 或重新打开终端才能生效。')
+        except Exception as e:
+            QMessageBox.critical(self, '失败', f'保存失败: {str(e)}')
+
+    def _refresh_ui(self):
         self.table.setRowCount(len(self.mgr.entries))
         for row, entry in enumerate(self.mgr.entries):
             self.table.setItem(row, 0, QTableWidgetItem(entry.path))
@@ -97,24 +141,28 @@ class PathPanel(QWidget):
             QMessageBox.information(self, '提示', '请输入路径')
             return
         position = 'prepend' if self.prepend_rb.isChecked() else 'append'
-        if not self.mgr.add_path(path, position):
+        success = self.mgr.add_path(path, position)
+        if not success:
             QMessageBox.warning(self, '提示', '该路径已存在，已自动去重')
         else:
             self.path_edit.clear()
-        self._refresh()
+        self._set_dirty(True)
+        self._refresh_ui()
 
     def _on_up(self):
         row = self.table.currentRow()
         if row > 0:
             self.mgr.move_up(row)
-            self._refresh()
+            self._set_dirty(True)
+            self._refresh_ui()
             self.table.selectRow(row - 1)
 
     def _on_down(self):
         row = self.table.currentRow()
         if row < self.table.rowCount() - 1:
             self.mgr.move_down(row)
-            self._refresh()
+            self._set_dirty(True)
+            self._refresh_ui()
             self.table.selectRow(row + 1)
 
     def _on_delete(self):
@@ -124,4 +172,5 @@ class PathPanel(QWidget):
             return
         entry = self.mgr.entries[row]
         self.mgr.remove_path(entry.path)
-        self._refresh()
+        self._set_dirty(True)
+        self._refresh_ui()
